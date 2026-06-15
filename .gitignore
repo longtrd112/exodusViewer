@@ -80,6 +80,7 @@ htmlcov/
 .cache/
 __pycache__/
 *.pyc
+.*_cache/
 
 # Misc
 *.tmp
