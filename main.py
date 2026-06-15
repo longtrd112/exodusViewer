@@ -18,7 +18,7 @@ def main() -> int:
         raise FileNotFoundError(path)
 
     win = ExodusViewer(path)
-    win.show()
+    win.showMaximized()
     return app.exec()
 
 

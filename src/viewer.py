@@ -15,7 +15,6 @@ class ExodusViewer(QtWidgets.QMainWindow):
     def __init__(self, exo_path: str | Path | None = None):
         super().__init__()
         self.setWindowTitle("Exodus Viewer")
-        self.resize(1200, 800)
 
         self._reader: ExodusReader | None = None
         self._data: ExodusData | None = None
