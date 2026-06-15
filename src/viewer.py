@@ -52,7 +52,13 @@ class ExodusViewer(QtWidgets.QMainWindow):
         v.addWidget(QtWidgets.QLabel("<b>Mesh Info</b>"))
         self.info_tree = QtWidgets.QTreeWidget()
         self.info_tree.setHeaderLabels(["Property", "Value"])
-        self.info_tree.setColumnWidth(0, 140)
+        # Let the Property column grow to fit content (e.g. long block names)
+        header = self.info_tree.header()
+        header.setSectionResizeMode(
+            0, QtWidgets.QHeaderView.ResizeMode.ResizeToContents
+        )
+        header.setStretchLastSection(True)
+        self.info_tree.setTextElideMode(QtCore.Qt.TextElideMode.ElideNone)
         v.addWidget(self.info_tree)
 
         v.addWidget(QtWidgets.QLabel("<b>Color by</b>"))
@@ -119,8 +125,15 @@ class ExodusViewer(QtWidgets.QMainWindow):
 
         blocks_item = QtWidgets.QTreeWidgetItem(self.info_tree, ["Blocks", ""])
         for name in d.block_names:
-            QtWidgets.QTreeWidgetItem(blocks_item, [name, ""])
+            child = QtWidgets.QTreeWidgetItem(blocks_item, [name])
+            child.setToolTip(0, name)          # full name on hover
         blocks_item.setExpanded(True)
+
+        # Also set a tooltip on the file row in case the name is long
+        # (first top-level item is the File row)
+        file_item = self.info_tree.topLevelItem(0)
+        if file_item is not None:
+            file_item.setToolTip(1, path.name)
 
     def _populate_arrays(self) -> None:
         d = self._data
