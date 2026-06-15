@@ -153,7 +153,7 @@ class ExodusReader:
             nodeset_meshes = _collect_named_blocks(mesh, "Node Sets")
 
         if isinstance(mesh, pv.MultiBlock):
-            combined_mesh = _combine_nonempty(mesh)
+            combined_mesh = _combine_blocks(block_meshes)
         else:
             combined_mesh = mesh
 
@@ -219,38 +219,22 @@ def _collect_named_blocks(
     return result
 
 
-def _combine_nonempty(mesh: pv.MultiBlock) -> pv.DataSet:
+def _combine_blocks(block_meshes: dict[str, pv.DataSet]) -> pv.DataSet:
+    """Merge the element-block geometries into a single UnstructuredGrid.
+
+    Only element blocks are merged — sidesets and nodesets are boundary
+    annotations, not part of the element mesh, and must not inflate the
+    element count or pollute the combined field arrays.
     """
-    Merge all non-empty leaf datasets of a (possibly nested) MultiBlock
-    into a single UnstructuredGrid.
-
-    VTK's Exodus output includes empty group/leaf blocks (e.g. disabled
-    set groups). Passing those to combine()/vtkAppendFilter triggers
-    'Input port 0 ... has 0 connections' errors, so we filter them out
-    first and merge only blocks that actually contain geometry.
-    """
-    all_blocks: list[pv.DataSet] = []
-
-    def _walk(node) -> None:
-        nonlocal all_blocks
-        if node is None:
-            return
-        if isinstance(node, pv.MultiBlock):
-            for i in range(node.n_blocks):
-                _walk(node[i])
-        else:
-            if getattr(node, "n_points", 0) > 0:
-                all_blocks.append(node)
-
-    _walk(mesh)
-
-    if len(all_blocks) == 0:
-        # Nothing to merge; return an empty grid so callers don't crash.
+    blocks = [g for g in block_meshes.values() if g.n_points > 0]
+    if len(blocks) == 0:
         return pv.UnstructuredGrid()
-
-    first_block, *other_blocks = all_blocks
-    merged_block = first_block.cast_to_unstructured_grid() \
-        if hasattr(first_block, "cast_to_unstructured_grid") else first_block.copy()
-    for block in other_blocks:
-        merged_block = merged_block.merge(block, merge_points=False)
-    return merged_block
+    first_block, *other_blocks = blocks
+    merged = (
+        first_block.cast_to_unstructured_grid()
+        if hasattr(first_block, "cast_to_unstructured_grid")
+        else first_block.copy()
+    )
+    for b in other_blocks:
+        merged = merged.merge(b, merge_points=False)
+    return merged
