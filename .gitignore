@@ -1,2 +1,88 @@
-venv/
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# IDE / editor files
+.vscode/
+.idea/
+*.sublime-*
+.project
+.classpath
+.settings/
+*.iml
+
+# Logs and databases
+*.log
+*.sql
+*.sqlite
+*.db
+
+# Dependency directories
+node_modules/
+jspm_packages/
+bower_components/
 .venv/
+venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# Build outputs
+dist/
+build/
+out/
+target/
+bin/
+obj/
+*.class
+*.jar
+*.war
+*.ear
+
+# Package manager lock files (optional: keep if deterministic builds needed)
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+poetry.lock
+Cargo.lock
+Gemfile.lock
+Pipfile.lock
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.secret
+
+# Coverage reports
+coverage/
+.nyc_output/
+htmlcov/
+.tox/
+
+# Cache directories
+.cache/
+.parcel-cache/
+.next/
+.nuxt/
+.cache/
+__pycache__/
+*.pyc
+
+# Misc
+*.tmp
+*.temp
+*.bak
+*.orig
