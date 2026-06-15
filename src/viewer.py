@@ -8,7 +8,7 @@ from pyvistaqt import QtInteractor
 from PySide6 import QtWidgets, QtCore
 from PySide6.QtGui import QAction
 
-from .reader import ExodusData, read_exodus
+from .reader import ExodusData, ExodusReader, read_exodus
 
 
 class ExodusViewer(QtWidgets.QMainWindow):
@@ -17,8 +17,10 @@ class ExodusViewer(QtWidgets.QMainWindow):
         self.setWindowTitle("Exodus Viewer")
         self.resize(1200, 800)
 
+        self._reader: ExodusReader | None = None
         self._data: ExodusData | None = None
-        # Current highlight: ("side", name) | ("node", name) | None
+        self._timestep: int = 0
+        # Current highlight: ("block"|"side"|"node", name) | None
         self._highlight: tuple[str, str] | None = None
 
         # Central layout: 3D view + side info panel, user-resizable
@@ -71,6 +73,18 @@ class ExodusViewer(QtWidgets.QMainWindow):
         self.edges_check.stateChanged.connect(self._redraw)
         v.addWidget(self.edges_check)
 
+        # Timestep control
+        self.timestep_label = QtWidgets.QLabel("Timestep")
+        v.addWidget(self.timestep_label)
+        self.timestep_slider = QtWidgets.QSlider(
+            QtCore.Qt.Orientation.Horizontal
+        )
+        self.timestep_slider.setMinimum(0)
+        self.timestep_slider.setMaximum(0)
+        self.timestep_slider.setEnabled(False)
+        self.timestep_slider.valueChanged.connect(self._on_timestep_changed)
+        v.addWidget(self.timestep_slider)
+
         return panel
 
     def _build_menu(self) -> None:
@@ -97,7 +111,9 @@ class ExodusViewer(QtWidgets.QMainWindow):
 
     def load_file(self, path: str | Path) -> None:
         try:
-            self._data = read_exodus(path)
+            self._reader = ExodusReader(path)
+            self._timestep = 0
+            self._data = self._reader.load_timestep(0)
         except Exception as exc:  # noqa: BLE001
             QtWidgets.QMessageBox.critical(
                 self, "Error", f"Failed to read {path}:\n{exc}"
@@ -105,10 +121,51 @@ class ExodusViewer(QtWidgets.QMainWindow):
             return
 
         self.setWindowTitle(f"Exodus Viewer — {Path(path).name}")
+
+        # Configure timestep slider
+        n = self._reader.n_time_steps
+        self.timestep_slider.blockSignals(True)
+        if n > 1:
+            self.timestep_slider.setMaximum(n - 1)
+            self.timestep_slider.setValue(0)
+            self.timestep_slider.setEnabled(True)
+        else:
+            self.timestep_slider.setMaximum(0)
+            self.timestep_slider.setEnabled(False)
+        self.timestep_slider.blockSignals(False)
+        self._update_timestep_label()
+
         self._populate_info(Path(path))
         self._populate_arrays()
         self._redraw()
         self.plotter.reset_camera()
+
+    def _on_timestep_changed(self, value: int) -> None:
+        if self._reader is None:
+            return
+        self._timestep = value
+        # Preserve camera across timestep changes
+        camera = self.plotter.camera_position
+        self._data = self._reader.load_timestep(value)
+        self._update_timestep_label()
+        self._redraw()
+        self.plotter.camera_position = camera
+
+    def _update_timestep_label(self) -> None:
+        if self._reader is None or self._reader.n_time_steps <= 1:
+            self.timestep_label.setText("Timestep (none)")
+            return
+        i = self._timestep
+        times = self._reader.time_values
+        if 0 <= i < len(times):
+            self.timestep_label.setText(
+                f"Timestep {i} / {self._reader.n_time_steps - 1}"
+                f"   (t = {times[i]:g})"
+            )
+        else:
+            self.timestep_label.setText(
+                f"Timestep {i} / {self._reader.n_time_steps - 1}"
+            )
 
     def _populate_info(self, path: Path) -> None:
         d = self._data
@@ -192,34 +249,60 @@ class ExodusViewer(QtWidgets.QMainWindow):
             return
         self.plotter.clear()
 
+        # Use the combined single mesh for rendering the base/field. The raw
+        # MultiBlock has the field on only some child blocks, which breaks
+        # scalar activation across the composite.
+        base = self._data.combined_mesh
+        if base is None:
+            base = self._data.mesh   # fallback
+
         sel = self.array_combo.currentText()
         scalars = None
+        scalar_key = None
         if sel and ":" in sel:
             scalars = sel.split(":", 1)[1].strip()
+            kind = sel.split(":", 1)[0].strip()
+            scalar_key = f"{kind}:{scalars}"
 
         has_highlight = self._highlight is not None
 
-        # Base mesh. When something is highlighted, dim the base to grey so
-        # the selection reads clearly and doesn't fight the overlay for pixels.
+        # Base mesh
         if has_highlight:
             self.plotter.add_mesh(
-                self._data.mesh,
+                base,
                 color="lightgrey",
                 opacity=0.35,
                 show_edges=self.edges_check.isChecked(),
                 edge_color="grey",
                 show_scalar_bar=False,
             )
+        elif scalars is not None:
+            clim = self._data.scalar_ranges.get(scalar_key)
+            self.plotter.add_mesh(
+                base,
+                scalars=scalars,
+                cmap="jet",
+                clim=clim,
+                interpolate_before_map=True,
+                smooth_shading=True,
+                nan_color="yellow",
+                show_edges=self.edges_check.isChecked(),
+                edge_color="black",
+                show_scalar_bar=True,
+                scalar_bar_args={
+                    "title": scalars,
+                    "n_labels": 5,
+                    "fmt": "%.3g",
+                },
+            )
         else:
             self.plotter.add_mesh(
-                self._data.mesh,
-                scalars=scalars,
+                base,
                 show_edges=self.edges_check.isChecked(),
-                cmap="viridis",
-                show_scalar_bar=scalars is not None,
+                show_scalar_bar=False,
             )
 
-        # Highlight overlay
+        # Highlight overlay (unchanged — still uses the per-name sub-meshes)
         if has_highlight:
             kind, name = self._highlight
             if kind == "block":
@@ -232,8 +315,6 @@ class ExodusViewer(QtWidgets.QMainWindow):
                         show_edges=self.edges_check.isChecked(),
                         edge_color="black",
                     )
-                    # Shell blocks are coplanar with the base surface, so they
-                    # z-fight just like sidesets. Pull forward in depth.
                     mapper = actor.mapper
                     mapper.SetResolveCoincidentTopologyToPolygonOffset()
                     mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(
@@ -250,8 +331,6 @@ class ExodusViewer(QtWidgets.QMainWindow):
                         edge_color="black",
                         line_width=2,
                     )
-                    # Pull the highlight forward in the depth buffer so it
-                    # consistently wins against the coplanar element faces.
                     mapper = actor.mapper
                     mapper.SetResolveCoincidentTopologyToPolygonOffset()
                     mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(

@@ -8,34 +8,14 @@ import pyvista as pv
 from vtkmodules.vtkIOExodus import vtkExodusIIReader
 
 
-@dataclass
-class ExodusData:
-    """Parsed contents of an Exodus file."""
-    mesh: pv.MultiBlock
-    block_names: list[str] = field(default_factory=list)
-    side_set_names: list[str] = field(default_factory=list)
-    node_set_names: list[str] = field(default_factory=list)
-    # name -> extracted geometry, for highlighting
-    block_meshes: dict[str, pv.DataSet] = field(default_factory=dict)
-    side_set_meshes: dict[str, pv.DataSet] = field(default_factory=dict)
-    node_set_meshes: dict[str, pv.DataSet] = field(default_factory=dict)
-    point_arrays: list[str] = field(default_factory=list)
-    cell_arrays: list[str] = field(default_factory=list)
-    n_time_steps: int = 0
-    time_values: list[float] = field(default_factory=list)
-    n_points: int = 0
-    n_cells: int = 0
-
 def _collect_named_blocks(
     parent: pv.MultiBlock, group_name: str
 ) -> dict[str, pv.DataSet]:
     """Find the named group inside the top-level MultiBlock and return a
     {block_name: mesh} mapping for its children.
 
-    VTK's Exodus output nests groups like 'Element Blocks', 'Side Sets',
-    and 'Node Sets' as child MultiBlocks, each containing the individual
-    named sets. Matching is case/space-insensitive to tolerate VTK's
-    naming ('Side Sets' vs 'SideSets').
+    Matching is case/space-insensitive to tolerate VTK's naming
+    ('Side Sets' vs 'SideSets').
     """
     def _norm(s: str) -> str:
         return (s or "").replace(" ", "").lower()
@@ -55,7 +35,6 @@ def _collect_named_blocks(
             child = group[j]
             if child_name is None or child is None:
                 continue
-            # Skip empty sets (no points/cells)
             if getattr(child, "n_points", 0) == 0:
                 continue
             result[child_name] = child
@@ -64,99 +43,201 @@ def _collect_named_blocks(
     return result
 
 
-def read_exodus(path: str | Path) -> ExodusData:
-    """Read an Exodus II file and return structured mesh data.
+@dataclass
+class ExodusData:
+    """Parsed contents of an Exodus file at a single timestep.
 
-    Uses vtkExodusIIReader directly so we can enable all blocks,
-    sets, and variables before pulling the output through PyVista.
+    Geometry maps (block/side/node) are rebuilt each time the timestep
+    changes, since field values on them are time-dependent.
     """
-    path = Path(path)
-    if not path.is_file():
-        raise FileNotFoundError(f"Exodus file not found: {path}")
+    mesh: pv.MultiBlock
+    combined_mesh: pv.DataSet | None = None
+    block_names: list[str] = field(default_factory=list)
+    side_set_names: list[str] = field(default_factory=list)
+    node_set_names: list[str] = field(default_factory=list)
+    block_meshes: dict[str, pv.DataSet] = field(default_factory=dict)
+    side_set_meshes: dict[str, pv.DataSet] = field(default_factory=dict)
+    node_set_meshes: dict[str, pv.DataSet] = field(default_factory=dict)
+    point_arrays: list[str] = field(default_factory=list)
+    cell_arrays: list[str] = field(default_factory=list)
+    scalar_ranges: dict[str, tuple[float, float]] = field(default_factory=dict)
+    n_time_steps: int = 0
+    time_values: list[float] = field(default_factory=list)
+    n_points: int = 0
+    n_cells: int = 0
 
-    reader = vtkExodusIIReader()
-    reader.SetFileName(str(path))
-    reader.UpdateInformation()
+class ExodusReader:
+    """Owns a live vtkExodusIIReader so timesteps can be loaded on demand.
 
-    # Enable all element blocks
-    n_blocks = reader.GetNumberOfElementBlockArrays()
-    for i in range(n_blocks):
-        reader.SetElementBlockArrayStatus(
-            reader.GetElementBlockArrayName(i), 1
+    Construct once per file; call load_timestep(i) to get an ExodusData
+    snapshot for that timestep. Static info (names, counts, time values)
+    is read once at construction.
+    """
+
+    def __init__(self, path: str | Path):
+        path = Path(path)
+        if not path.is_file():
+            raise FileNotFoundError(f"Exodus file not found: {path}")
+        self.path = path
+
+        reader = vtkExodusIIReader()
+        reader.SetFileName(str(path))
+        reader.UpdateInformation()
+
+        # Enable element blocks
+        n_blocks = reader.GetNumberOfElementBlockArrays()
+        for i in range(n_blocks):
+            reader.SetElementBlockArrayStatus(
+                reader.GetElementBlockArrayName(i), 1
+            )
+        # Enable side sets
+        n_side_sets = reader.GetNumberOfSideSetArrays()
+        for i in range(n_side_sets):
+            reader.SetSideSetArrayStatus(reader.GetSideSetArrayName(i), 1)
+        # Enable node sets
+        n_node_sets = reader.GetNumberOfNodeSetArrays()
+        for i in range(n_node_sets):
+            reader.SetNodeSetArrayStatus(reader.GetNodeSetArrayName(i), 1)
+        # Enable result variables
+        for i in range(reader.GetNumberOfPointResultArrays()):
+            reader.SetPointResultArrayStatus(
+                reader.GetPointResultArrayName(i), 1
+            )
+        for i in range(reader.GetNumberOfElementResultArrays()):
+            reader.SetElementResultArrayStatus(
+                reader.GetElementResultArrayName(i), 1
+            )
+
+        reader.GenerateObjectIdCellArrayOn()
+        reader.GenerateGlobalElementIdArrayOn()
+        reader.GenerateGlobalNodeIdArrayOn()
+
+        self._reader = reader
+        self._n_blocks = n_blocks
+        self._n_side_sets = n_side_sets
+        self._n_node_sets = n_node_sets
+
+        # Static names
+        self.block_names = [
+            reader.GetElementBlockArrayName(i) for i in range(n_blocks)
+        ]
+        self.side_set_names = [
+            reader.GetSideSetArrayName(i) for i in range(n_side_sets)
+        ]
+        self.node_set_names = [
+            reader.GetNodeSetArrayName(i) for i in range(n_node_sets)
+        ]
+
+        # Time info
+        self.n_time_steps = reader.GetNumberOfTimeSteps()
+        self.time_values = self._read_time_values()
+
+    def _read_time_values(self) -> list[float]:
+        """Pull actual time values from the reader's pipeline information.
+
+        Different VTK builds expose timestep values differently, so try a
+        few approaches and fall back to indices if none are available.
+        """
+        n = self.n_time_steps
+        if n <= 0:
+            return []
+
+        # Preferred: the TIME_STEPS information key on the output port.
+        try:
+            from vtkmodules.vtkCommonExecutionModel import (
+                vtkStreamingDemandDrivenPipeline as SDDP,
+            )
+            info = self._reader.GetOutputInformation(0)
+            key = SDDP.TIME_STEPS()
+            if info.Has(key):
+                count = info.Length(key)
+                times = [float(info.Get(key, i)) for i in range(count)]
+                if times:
+                    return times
+        except Exception:
+            pass
+
+        # Fallback: per-step getter (exists on some builds).
+        try:
+            return [
+                float(self._reader.GetTimeStepValue(i)) for i in range(n)
+            ]
+        except Exception:
+            pass
+
+        # Last resort: use indices as the "time" values.
+        return [float(i) for i in range(n)]
+
+    def load_timestep(self, step: int) -> ExodusData:
+        """Load a specific timestep (0-indexed) and return its snapshot."""
+        if self.n_time_steps > 0:
+            step = max(0, min(step, self.n_time_steps - 1))
+            self._reader.SetTimeStep(step)
+        self._reader.Update()
+
+        mesh = pv.wrap(self._reader.GetOutput())
+
+        block_meshes: dict[str, pv.DataSet] = {}
+        side_set_meshes: dict[str, pv.DataSet] = {}
+        node_set_meshes: dict[str, pv.DataSet] = {}
+        if isinstance(mesh, pv.MultiBlock):
+            block_meshes = _collect_named_blocks(mesh, "Element Blocks")
+            side_set_meshes = _collect_named_blocks(mesh, "Side Sets")
+            node_set_meshes = _collect_named_blocks(mesh, "Node Sets")
+
+        combined = (
+            mesh.combine() if isinstance(mesh, pv.MultiBlock) else mesh
         )
 
-    # Enable all side sets
-    n_side_sets = reader.GetNumberOfSideSetArrays()
-    for i in range(n_side_sets):
-        reader.SetSideSetArrayStatus(
-            reader.GetSideSetArrayName(i), 1
+        # Compute finite (NaN-ignoring) min/max for each field, so the
+        # viewer can set an explicit color scale.
+        import numpy as np
+
+        scalar_ranges: dict[str, tuple[float, float]] = {}
+        for key in combined.point_data.keys():
+            arr = np.asarray(combined.point_data[key])
+            scalar_ranges[f"point:{key}"] = _finite_range(arr)
+        for key in combined.cell_data.keys():
+            arr = np.asarray(combined.cell_data[key])
+            scalar_ranges[f"cell:{key}"] = _finite_range(arr)
+
+        return ExodusData(
+            mesh=mesh,
+            combined_mesh=combined,
+            block_names=self.block_names,
+            side_set_names=self.side_set_names,
+            node_set_names=self.node_set_names,
+            block_meshes=block_meshes,
+            side_set_meshes=side_set_meshes,
+            node_set_meshes=node_set_meshes,
+            point_arrays=list(combined.point_data.keys()),
+            cell_arrays=list(combined.cell_data.keys()),
+            scalar_ranges=scalar_ranges,
+            n_time_steps=self.n_time_steps,
+            time_values=self.time_values,
+            n_points=combined.n_points,
+            n_cells=combined.n_cells,
         )
 
-    # Enable all node sets
-    n_node_sets = reader.GetNumberOfNodeSetArrays()
-    for i in range(n_node_sets):
-        reader.SetNodeSetArrayStatus(
-            reader.GetNodeSetArrayName(i), 1
-        )
+def _finite_range(arr) -> tuple[float, float]:
+    """Min/max of an array ignoring NaN/inf. Handles multi-component
+    arrays by taking the magnitude range. Returns (0, 1) if empty/all-NaN.
+    """
+    import numpy as np
 
-    # Enable all point/cell result variables
-    for i in range(reader.GetNumberOfPointResultArrays()):
-        reader.SetPointResultArrayStatus(
-            reader.GetPointResultArrayName(i), 1
-        )
-    for i in range(reader.GetNumberOfElementResultArrays()):
-        reader.SetElementResultArrayStatus(
-            reader.GetElementResultArrayName(i), 1
-        )
+    a = np.asarray(arr, dtype=float)
+    if a.ndim > 1:
+        # Multi-component (e.g. displacement vectors): use magnitude
+        a = np.linalg.norm(a, axis=1)
+    finite = a[np.isfinite(a)]
+    if finite.size == 0:
+        return (0.0, 1.0)
+    lo = float(finite.min())
+    hi = float(finite.max())
+    if lo == hi:
+        hi = lo + 1.0   # avoid zero-width range
+    return (lo, hi)
 
-    # Make block IDs available as a cell array (useful for coloring)
-    reader.GenerateObjectIdCellArrayOn()
-    reader.GenerateGlobalElementIdArrayOn()
-    reader.GenerateGlobalNodeIdArrayOn()
-
-    reader.Update()
-
-    # Time step info
-    n_times = reader.GetNumberOfTimeSteps()
-    times: list[float] = []
-
-    mesh = pv.wrap(reader.GetOutput())
-
-    # Collect names
-    block_names = [
-        reader.GetElementBlockArrayName(i) for i in range(n_blocks)
-    ]
-    side_set_names = [
-        reader.GetSideSetArrayName(i) for i in range(n_side_sets)
-    ]
-    node_set_names = [
-        reader.GetNodeSetArrayName(i) for i in range(n_node_sets)
-    ]
-
-    # Build name -> geometry maps for highlighting
-    block_meshes: dict[str, pv.DataSet] = {}
-    side_set_meshes: dict[str, pv.DataSet] = {}
-    node_set_meshes: dict[str, pv.DataSet] = {}
-    if isinstance(mesh, pv.MultiBlock):
-        block_meshes = _collect_named_blocks(mesh, "Element Blocks")
-        side_set_meshes = _collect_named_blocks(mesh, "Side Sets")
-        node_set_meshes = _collect_named_blocks(mesh, "Node Sets")
-
-    # Combine to inspect arrays / counts
-    combined = mesh.combine() if isinstance(mesh, pv.MultiBlock) else mesh
-
-    return ExodusData(
-        mesh=mesh,
-        block_names=block_names,
-        side_set_names=side_set_names,
-        node_set_names=node_set_names,
-        block_meshes=block_meshes,
-        side_set_meshes=side_set_meshes,
-        node_set_meshes=node_set_meshes,
-        point_arrays=list(combined.point_data.keys()),
-        cell_arrays=list(combined.cell_data.keys()),
-        n_time_steps=n_times,
-        time_values=times,
-        n_points=combined.n_points,
-        n_cells=combined.n_cells,
-    )
+def read_exodus(path: str | Path) -> ExodusData:
+    """Convenience: open a file and return its first timestep."""
+    return ExodusReader(path).load_timestep(0)
