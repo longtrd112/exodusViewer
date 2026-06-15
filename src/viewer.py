@@ -118,19 +118,35 @@ class ExodusViewer(QtWidgets.QMainWindow):
             ("Points", f"{d.n_points:,}"),
             ("Cells", f"{d.n_cells:,}"),
             ("Element blocks", str(len(d.block_names))),
-            ("Time steps", str(d.n_time_steps)),
+            ("Sidesets", str(len(d.side_set_names))),
+            ("Nodesets", str(len(d.node_set_names))),
+            ("Timesteps", str(d.n_time_steps)),
         ]
         for k, v in rows:
             QtWidgets.QTreeWidgetItem(self.info_tree, [k, v])
 
+        # Element blocks
         blocks_item = QtWidgets.QTreeWidgetItem(self.info_tree, ["Blocks", ""])
         for name in d.block_names:
             child = QtWidgets.QTreeWidgetItem(blocks_item, [name])
-            child.setToolTip(0, name)          # full name on hover
+            child.setToolTip(0, name)
         blocks_item.setExpanded(True)
 
-        # Also set a tooltip on the file row in case the name is long
-        # (first top-level item is the File row)
+        # Sidesets
+        side_item = QtWidgets.QTreeWidgetItem(self.info_tree, ["Sidesets", ""])
+        for name in d.side_set_names:
+            child = QtWidgets.QTreeWidgetItem(side_item, [name])
+            child.setToolTip(0, name)
+        side_item.setExpanded(True)
+
+        # Nodesets
+        node_item = QtWidgets.QTreeWidgetItem(self.info_tree, ["Nodesets", ""])
+        for name in d.node_set_names:
+            child = QtWidgets.QTreeWidgetItem(node_item, [name])
+            child.setToolTip(0, name)
+        node_item.setExpanded(True)
+
+        # Tooltip on the file row in case the name is long
         file_item = self.info_tree.topLevelItem(0)
         if file_item is not None:
             file_item.setToolTip(1, path.name)

@@ -13,13 +13,14 @@ class ExodusData:
     """Parsed contents of an Exodus file."""
     mesh: pv.MultiBlock
     block_names: list[str] = field(default_factory=list)
+    side_set_names: list[str] = field(default_factory=list)
+    node_set_names: list[str] = field(default_factory=list)
     point_arrays: list[str] = field(default_factory=list)
     cell_arrays: list[str] = field(default_factory=list)
     n_time_steps: int = 0
     time_values: list[float] = field(default_factory=list)
     n_points: int = 0
     n_cells: int = 0
-
 
 def read_exodus(path: str | Path) -> ExodusData:
     """Read an Exodus II file and return structured mesh data.
@@ -42,6 +43,20 @@ def read_exodus(path: str | Path) -> ExodusData:
             reader.GetElementBlockArrayName(i), 1
         )
 
+    # Enable all side sets
+    n_side_sets = reader.GetNumberOfSideSetArrays()
+    for i in range(n_side_sets):
+        reader.SetSideSetArrayStatus(
+            reader.GetSideSetArrayName(i), 1
+        )
+
+    # Enable all node sets
+    n_node_sets = reader.GetNumberOfNodeSetArrays()
+    for i in range(n_node_sets):
+        reader.SetNodeSetArrayStatus(
+            reader.GetNodeSetArrayName(i), 1
+        )
+
     # Enable all point/cell result variables
     for i in range(reader.GetNumberOfPointResultArrays()):
         reader.SetPointResultArrayStatus(
@@ -62,20 +77,18 @@ def read_exodus(path: str | Path) -> ExodusData:
     # Time step info
     n_times = reader.GetNumberOfTimeSteps()
     times: list[float] = []
-    if n_times > 0:
-        tv = reader.GetOutputInformation(0)
-        # Pull actual time values
-        try:
-            times = list(reader.GetOutput().GetFieldData()
-                         .GetArray("Information Records") or [])
-        except Exception:
-            times = []
 
     mesh = pv.wrap(reader.GetOutput())
 
-    # Collect block names
+    # Collect names
     block_names = [
         reader.GetElementBlockArrayName(i) for i in range(n_blocks)
+    ]
+    side_set_names = [
+        reader.GetSideSetArrayName(i) for i in range(n_side_sets)
+    ]
+    node_set_names = [
+        reader.GetNodeSetArrayName(i) for i in range(n_node_sets)
     ]
 
     # Combine to inspect arrays / counts
@@ -84,6 +97,8 @@ def read_exodus(path: str | Path) -> ExodusData:
     return ExodusData(
         mesh=mesh,
         block_names=block_names,
+        side_set_names=side_set_names,
+        node_set_names=node_set_names,
         point_arrays=list(combined.point_data.keys()),
         cell_arrays=list(combined.cell_data.keys()),
         n_time_steps=n_times,
