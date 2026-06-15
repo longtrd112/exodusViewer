@@ -216,12 +216,26 @@ class ExodusViewer(QtWidgets.QMainWindow):
 
     def _populate_arrays(self) -> None:
         d = self._data
+
+        # VTK-generated bookkeeping arrays that aren't real result fields.
+        skip = {
+            "ObjectId",
+            "GlobalNodeId",
+            "GlobalElementId",
+            "PedigreeNodeId",
+            "PedigreeElementId",
+        }
+
         self.array_combo.blockSignals(True)
         self.array_combo.clear()
         self.array_combo.addItem("(solid color)")
         for a in d.cell_arrays:
+            if a in skip:
+                continue
             self.array_combo.addItem(f"cell: {a}")
         for a in d.point_arrays:
+            if a in skip:
+                continue
             self.array_combo.addItem(f"point: {a}")
         self.array_combo.blockSignals(False)
 
@@ -248,12 +262,9 @@ class ExodusViewer(QtWidgets.QMainWindow):
             return
         self.plotter.clear()
 
-        # Use the combined single mesh for rendering the base/field. The raw
-        # MultiBlock has the field on only some child blocks, which breaks
-        # scalar activation across the composite.
         base = self._data.combined_mesh
         if base is None:
-            base = self._data.mesh   # fallback
+            base = self._data.mesh
 
         sel = self.array_combo.currentText()
         scalars = None
@@ -289,9 +300,15 @@ class ExodusViewer(QtWidgets.QMainWindow):
                 edge_color="black",
                 show_scalar_bar=True,
                 scalar_bar_args={
-                    "title": scalars,
+                    "title": "",
                     "n_labels": 5,
                     "fmt": "%.3g",
+                    "width": 0.6,
+                    "height": 0.08,
+                    "position_x": 0.2,
+                    "position_y": 0.05,
+                    "title_font_size": 16,
+                    "label_font_size": 12,
                 },
             )
         else:
@@ -301,7 +318,7 @@ class ExodusViewer(QtWidgets.QMainWindow):
                 show_scalar_bar=False,
             )
 
-        # Highlight overlay (unchanged — still uses the per-name sub-meshes)
+        # Highlight overlay
         if has_highlight:
             kind, name = self._highlight
             if kind == "block":
