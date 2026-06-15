@@ -19,16 +19,26 @@ class ExodusViewer(QtWidgets.QMainWindow):
 
         self._data: ExodusData | None = None
 
-        # Central layout: 3D view + side info panel
+        # Central layout: 3D view + side info panel, user-resizable
         central = QtWidgets.QWidget()
         self.setCentralWidget(central)
         layout = QtWidgets.QHBoxLayout(central)
 
-        self.plotter = QtInteractor(central)
-        layout.addWidget(self.plotter.interactor, stretch=4)
+        splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
+        layout.addWidget(splitter)
+
+        self.plotter = QtInteractor(splitter)
+        splitter.addWidget(self.plotter.interactor)
 
         self.info_panel = self._build_info_panel()
-        layout.addWidget(self.info_panel, stretch=1)
+        splitter.addWidget(self.info_panel)
+
+        # Initial sizes (pixels): 3D view wide, panel ~320px
+        splitter.setSizes([900, 320])
+        # 3D view absorbs window resizing; panel keeps its width
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 0)
+        self.info_panel.setMinimumWidth(220)
 
         self._build_menu()
 
