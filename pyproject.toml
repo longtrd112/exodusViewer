@@ -1,0 +1,7 @@
+[project]
+name = "exodusviewer"
+version = "0.1.0"
+description = "Simple EXO viewer"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
