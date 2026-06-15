@@ -1,8 +1,10 @@
 """Interactive Qt window for inspecting an Exodus mesh."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
+import numpy as np
 from pyvistaqt import QtInteractor
 from PySide6 import QtWidgets, QtCore
 from PySide6.QtGui import QAction
@@ -18,15 +20,13 @@ class ExodusViewer(QtWidgets.QMainWindow):
         self._reader: ExodusReader | None = None
         self._data: ExodusData | None = None
         self._timestep: int = 0
-        # Current highlight: ("block"|"side"|"node", name) | None
         self._highlight: tuple[str, str] | None = None
         self._pending_fit: bool = False
 
-        # Central layout: 3D view + side info panel, user-resizable
         central = QtWidgets.QWidget()
         self.setCentralWidget(central)
-        layout = QtWidgets.QHBoxLayout(central)
 
+        layout = QtWidgets.QHBoxLayout(central)
         self.splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
         layout.addWidget(self.splitter)
 
@@ -48,13 +48,12 @@ class ExodusViewer(QtWidgets.QMainWindow):
 
     def _build_info_panel(self) -> QtWidgets.QWidget:
         panel = QtWidgets.QWidget()
-        v = QtWidgets.QVBoxLayout(panel)
+        vbox = QtWidgets.QVBoxLayout(panel)
 
-        v.addWidget(QtWidgets.QLabel("<b>Mesh Info</b>"))
+        vbox.addWidget(QtWidgets.QLabel("<b>Mesh Info</b>"))
         self.info_tree = QtWidgets.QTreeWidget()
         self.info_tree.setHeaderLabels(["Property", "Value"])
         header = self.info_tree.header()
-        # Both columns size to their content...
         header.setSectionResizeMode(
             0, QtWidgets.QHeaderView.ResizeMode.ResizeToContents
         )
@@ -62,29 +61,28 @@ class ExodusViewer(QtWidgets.QMainWindow):
             1, QtWidgets.QHeaderView.ResizeMode.ResizeToContents
         )
         header.setStretchLastSection(False)
-        # ...and if the total exceeds the panel, scroll horizontally rather
-        # than truncating silently.
+        # If the total exceeds the panel, scroll horizontally rather than truncating silently.
         self.info_tree.setHorizontalScrollBarPolicy(
             QtCore.Qt.ScrollBarPolicy.ScrollBarAsNeeded
         )
         # Elide very long values in-cell; full text remains in the tooltip.
         self.info_tree.setTextElideMode(QtCore.Qt.TextElideMode.ElideRight)
         self.info_tree.itemClicked.connect(self._on_tree_item_clicked)
-        v.addWidget(self.info_tree)
+        vbox.addWidget(self.info_tree)
 
-        v.addWidget(QtWidgets.QLabel("<b>Color by</b>"))
+        vbox.addWidget(QtWidgets.QLabel("<b>Color by</b>"))
         self.array_combo = QtWidgets.QComboBox()
         self.array_combo.currentTextChanged.connect(self._on_array_changed)
-        v.addWidget(self.array_combo)
+        vbox.addWidget(self.array_combo)
 
         self.edges_check = QtWidgets.QCheckBox("Show edges")
         self.edges_check.setChecked(True)
         self.edges_check.stateChanged.connect(self._redraw)
-        v.addWidget(self.edges_check)
+        vbox.addWidget(self.edges_check)
 
         # Timestep control
         self.timestep_label = QtWidgets.QLabel("Timestep")
-        v.addWidget(self.timestep_label)
+        vbox.addWidget(self.timestep_label)
         self.timestep_slider = QtWidgets.QSlider(
             QtCore.Qt.Orientation.Horizontal
         )
@@ -92,7 +90,7 @@ class ExodusViewer(QtWidgets.QMainWindow):
         self.timestep_slider.setMaximum(0)
         self.timestep_slider.setEnabled(False)
         self.timestep_slider.valueChanged.connect(self._on_timestep_changed)
-        v.addWidget(self.timestep_slider)
+        vbox.addWidget(self.timestep_slider)
 
         return panel
 
@@ -132,10 +130,10 @@ class ExodusViewer(QtWidgets.QMainWindow):
         self.setWindowTitle(f"Exodus Viewer — {Path(path).name}")
 
         # Configure timestep slider
-        n = self._reader.n_time_steps
+        n_timesteps = self._reader.n_timesteps
         self.timestep_slider.blockSignals(True)
-        if n > 1:
-            self.timestep_slider.setMaximum(n - 1)
+        if n_timesteps > 1:
+            self.timestep_slider.setMaximum(n_timesteps - 1)
             self.timestep_slider.setValue(0)
             self.timestep_slider.setEnabled(True)
         else:
@@ -154,7 +152,8 @@ class ExodusViewer(QtWidgets.QMainWindow):
         self.plotter.reset_camera()
 
     def _fit_info_panel_width(self) -> None:
-        """Size the info panel so both tree columns are fully visible,
+        """
+        Resize the info panel so both tree columns are fully visible,
         capped so an unusually long value can't dominate the window.
 
         Uses sizeHintForColumn (content-based) rather than columnWidth,
@@ -173,15 +172,16 @@ class ExodusViewer(QtWidgets.QMainWindow):
         total += tree.verticalScrollBar().sizeHint().width()
         panel_width = total + 24
 
-        lo = self.info_panel.minimumWidth()
-        hi = max(lo, int(self.width() * 0.4))
-        panel_width = max(lo, min(panel_width, hi))
+        lower_bound = self.info_panel.minimumWidth()
+        upper_bound = max(lower_bound, int(self.width() * 0.4))
+        panel_width = max(lower_bound, min(panel_width, upper_bound))
 
         view_width = max(200, self.width() - panel_width)
         self.splitter.setSizes([view_width, panel_width])
 
     def _maybe_fit(self, _attempt: int = 0) -> None:
-        """Fit the panel once the window width has stabilized.
+        """
+        Fit the panel once the window width has stabilized.
 
         On startup with a file argument, the window passes through several
         widths (pre-show 692 -> maximized 1536). Early ones are too small and
@@ -219,19 +219,19 @@ class ExodusViewer(QtWidgets.QMainWindow):
         self.plotter.camera_position = camera
 
     def _update_timestep_label(self) -> None:
-        if self._reader is None or self._reader.n_time_steps <= 1:
+        if self._reader is None or self._reader.n_timesteps <= 1:
             self.timestep_label.setText("Timestep (none)")
             return
-        i = self._timestep
+        timestep = self._timestep
         times = self._reader.time_values
-        if 0 <= i < len(times):
+        if 0 <= timestep < len(times):
             self.timestep_label.setText(
-                f"Timestep {i} / {self._reader.n_time_steps - 1}"
-                f"   (t = {times[i]:g})"
+                f"Timestep {timestep} / {self._reader.n_timesteps - 1}"
+                f"   (t = {times[timestep]:g})"
             )
         else:
             self.timestep_label.setText(
-                f"Timestep {i} / {self._reader.n_time_steps - 1}"
+                f"Timestep {timestep} / {self._reader.n_timesteps - 1}"
             )
 
     def _populate_info(self, path: Path) -> None:
@@ -241,12 +241,12 @@ class ExodusViewer(QtWidgets.QMainWindow):
 
         rows = [
             ("File", path.name),
-            ("Points", f"{d.n_points:,}"),
-            ("Cells", f"{d.n_cells:,}"),
-            ("Element blocks", str(len(d.block_names))),
-            ("Side sets", str(len(d.side_set_names))),
-            ("Node sets", str(len(d.node_set_names))),
-            ("Time steps", str(d.n_time_steps)),
+            ("Nodes", f"{d.n_nodes:,}"),
+            ("Elems", f"{d.n_elems:,}"),
+            ("Blocks", str(len(d.block_names))),
+            ("Sidesets", str(len(d.sideset_names))),
+            ("Nodesets", str(len(d.nodeset_names))),
+            ("Timesteps", str(d.n_time_steps)),
         ]
         for k, val in rows:
             item = QtWidgets.QTreeWidgetItem(self.info_tree, [k, val])
@@ -254,49 +254,50 @@ class ExodusViewer(QtWidgets.QMainWindow):
 
         role = QtCore.Qt.ItemDataRole.UserRole
 
-        # Element blocks (clickable -> highlight), with elem/node counts
+        # Block (clickable -> highlight), with elem/node counts
         blocks_item = QtWidgets.QTreeWidgetItem(self.info_tree, ["Blocks", ""])
         for name in d.block_names:
             geom = d.block_meshes.get(name)
-            n_elem = geom.n_cells if geom is not None else 0
-            n_node = geom.n_points if geom is not None else 0
-            count = f"{n_elem:,} elem, {n_node:,} node"
+            n_elems = geom.n_cells if geom is not None else 0
+            n_nodes = geom.n_points if geom is not None else 0
+            count = f"{n_elems:,} elems, {n_nodes:,} nodes"
             child = QtWidgets.QTreeWidgetItem(blocks_item, [name, count])
             child.setToolTip(0, name)
             child.setToolTip(1, count)
             child.setData(0, role, ("block", name))
         blocks_item.setExpanded(True)
 
-        # Side sets (clickable -> highlight), with face counts
-        side_item = QtWidgets.QTreeWidgetItem(
-            self.info_tree, ["Side sets", ""])
-        for name in d.side_set_names:
-            geom = d.side_set_meshes.get(name)
-            n_face = geom.n_cells if geom is not None else 0
-            n_node = geom.n_points if geom is not None else 0
-            count = f"{n_face:,} face, {n_node:,} node"
-            child = QtWidgets.QTreeWidgetItem(side_item, [name, count])
+        # Sidesets (clickable -> highlight), with face counts
+        sidesets_item = QtWidgets.QTreeWidgetItem(
+            self.info_tree, ["Sidesets", ""]
+        )
+        for name in d.sideset_names:
+            geom = d.sideset_meshes.get(name)
+            n_faces = geom.n_cells if geom is not None else 0
+            n_nodes = geom.n_points if geom is not None else 0
+            count = f"{n_faces:,} faces, {n_nodes:,} nodes"
+            child = QtWidgets.QTreeWidgetItem(sidesets_item, [name, count])
             child.setToolTip(0, name)
             child.setToolTip(1, count)
-            child.setData(0, role, ("side", name))
-        side_item.setExpanded(True)
+            child.setData(0, role, ("sideset", name))
+        sidesets_item.setExpanded(True)
 
-        # Node sets (clickable -> highlight), with node counts
-        node_item = QtWidgets.QTreeWidgetItem(
-            self.info_tree, ["Node sets", ""])
-        for name in d.node_set_names:
-            geom = d.node_set_meshes.get(name)
-            n_node = geom.n_points if geom is not None else 0
-            count = f"{n_node:,} node"
-            child = QtWidgets.QTreeWidgetItem(node_item, [name, count])
+        # Nodesets (clickable -> highlight), with node counts
+        nodesets_item = QtWidgets.QTreeWidgetItem(
+            self.info_tree, ["Nodesets", ""]
+        )
+        for name in d.nodeset_names:
+            geom = d.nodeset_meshes.get(name)
+            n_nodes = geom.n_points if geom is not None else 0
+            count = f"{n_nodes:,} nodes"
+            child = QtWidgets.QTreeWidgetItem(nodesets_item, [name, count])
             child.setToolTip(0, name)
             child.setToolTip(1, count)
-            child.setData(0, role, ("node", name))
-        node_item.setExpanded(True)
+            child.setData(0, role, ("nodeset", name))
+        nodesets_item.setExpanded(True)
 
     def _populate_arrays(self) -> None:
         d = self._data
-
         # VTK-generated bookkeeping arrays that aren't real result fields.
         skip = {
             "ObjectId",
@@ -305,18 +306,18 @@ class ExodusViewer(QtWidgets.QMainWindow):
             "PedigreeNodeId",
             "PedigreeElementId",
         }
-
         self.array_combo.blockSignals(True)
         self.array_combo.clear()
         self.array_combo.addItem("(solid color)")
-        for a in d.cell_arrays:
-            if a in skip:
-                continue
-            self.array_combo.addItem(f"cell: {a}")
-        for a in d.point_arrays:
-            if a in skip:
-                continue
-            self.array_combo.addItem(f"point: {a}")
+        for field_name in d.node_field_values.keys():
+            if field_name not in skip:
+                self.array_combo.addItem(f"[node] {field_name}")
+        all_elem_fields = set()
+        for block_field_values in d.block_to_elem_field_values.values():
+            all_elem_fields.update(set(block_field_values.keys()))
+        for field_name in all_elem_fields:
+            if field_name not in skip:
+                self.array_combo.addItem(f"[elem] {field_name}")
         self.array_combo.blockSignals(False)
 
     def _on_tree_item_clicked(
@@ -325,11 +326,10 @@ class ExodusViewer(QtWidgets.QMainWindow):
         role = QtCore.Qt.ItemDataRole.UserRole
         payload = item.data(0, role)
         if payload is None:
-            # Clicked a non-set row (e.g. a group header or stat); ignore.
             return
-        # payload is ("side"|"node", name)
+        # payload is ("block"|"sideset"|"nodeset", name)
         if self._highlight == payload:
-            self._highlight = None      # toggle off if re-clicked
+            self._highlight = None  # toggle off if re-clicked
         else:
             self._highlight = payload
         self._redraw()
@@ -342,51 +342,85 @@ class ExodusViewer(QtWidgets.QMainWindow):
             return
         self.plotter.clear()
 
-        base = self._data.combined_mesh
-        if base is None:
-            base = self._data.mesh
+        base_mesh = self._data.combined_mesh
+        if base_mesh is None:
+            base_mesh = self._data.mesh
 
-        sel = self.array_combo.currentText()
-        scalars = None
-        scalar_key = None
-        field_kind = None      # "point" or "cell"
-        if sel and ":" in sel:
-            field_kind = sel.split(":", 1)[0].strip()
-            scalars = sel.split(":", 1)[1].strip()
-            scalar_key = f"{field_kind}:{scalars}"
+        current_selection = self.array_combo.currentText()
+        field_value_name, field_value_type = None, None  # "node" or "elem"
+        if current_selection and \
+                (matches := re.search(r'\[(.*?)\]\s*(.*)', current_selection)) is not None:
+            field_value_type = matches.group(1)
+            field_value_name = matches.group(2)
 
         has_highlight = self._highlight is not None
 
-        # ---- Base mesh ----
+        # Selecting block/sideset/nodeset
         if has_highlight:
             self.plotter.add_mesh(
-                base,
+                base_mesh,
                 color="lightgrey",
                 opacity=0.35,
                 show_edges=self.edges_check.isChecked(),
                 edge_color="grey",
                 show_scalar_bar=False,
-            )
+            )  # dim all mesh first
+            entity, block_name = self._highlight
+            if entity == "block":
+                geom = self._data.block_meshes.get(block_name)
+                if geom is not None:
+                    actor = self.plotter.add_mesh(
+                        geom,
+                        color="orange",
+                        opacity=1.0,
+                        show_edges=self.edges_check.isChecked(),
+                        edge_color="black",
+                    )
+                    mapper = actor.mapper
+                    mapper.SetResolveCoincidentTopologyToPolygonOffset()
+                    mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(
+                        -2.0, -2.0
+                    )
+            elif entity == "sideset":
+                geom = self._data.sideset_meshes.get(block_name)
+                if geom is not None:
+                    actor = self.plotter.add_mesh(
+                        geom,
+                        color="yellow",
+                        opacity=1.0,
+                        show_edges=True,
+                        edge_color="black",
+                        line_width=2,
+                    )
+                    mapper = actor.mapper
+                    mapper.SetResolveCoincidentTopologyToPolygonOffset()
+                    mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(
+                        -2.0, -2.0
+                    )
+            elif entity == "nodeset":
+                geom = self._data.nodeset_meshes.get(block_name)
+                if geom is not None:
+                    self.plotter.add_mesh(
+                        geom,
+                        color="red",
+                        render_points_as_spheres=True,
+                        point_size=12,
+                    )
+            else:
+                raise ValueError(f"Unknown: {entity}")
 
-        elif scalars is not None and field_kind == "cell":
-            # Two-pass element-field rendering: blocks carrying the field get
-            # jet coloring; blocks without it are dimmed grey. Presence is
-            # taken from recorded truth, not from NaN-vs-default guessing.
-            clim = self._data.scalar_ranges.get(scalar_key)
-            present = [
-                name
-                for name in self._data.block_names
-                if scalars in self._data.block_cell_fields.get(name, set())
-            ]
-            absent = [
-                name
-                for name in self._data.block_names
-                if name not in present
-            ]
-
+        elif field_value_name is not None and field_value_type == "elem":
+            block_with_field, block_without_field = [], []
+            elem_field_values = []
+            for block_name in self._data.block_names:
+                if field_value_name in self._data.block_to_elem_field_values[block_name]:
+                    block_with_field.append(block_name)
+                    elem_field_values.append(self._data.block_to_elem_field_values[block_name][field_value_name])
+                else:
+                    block_without_field.append(block_name)
             # Dim the blocks without the field first.
-            for name in absent:
-                geom = self._data.block_meshes.get(name)
+            for block_name in block_without_field:
+                geom = self._data.block_meshes.get(block_name)
                 if geom is not None:
                     self.plotter.add_mesh(
                         geom,
@@ -396,20 +430,20 @@ class ExodusViewer(QtWidgets.QMainWindow):
                         edge_color="grey",
                         show_scalar_bar=False,
                     )
-
-            # Color the blocks with the field. Show the scalar bar only once.
-            bar_shown = False
-            for name in present:
-                geom = self._data.block_meshes.get(name)
+            # Plot elem field on other blocks
+            bar_shown = False  # show it once
+            clim = _get_finite_range(np.hstack(elem_field_values))
+            for block_name in block_with_field:
+                geom = self._data.block_meshes.get(block_name)
                 if geom is None:
                     continue
                 self.plotter.add_mesh(
                     geom,
-                    scalars=scalars,
+                    scalars=field_value_name,
                     cmap="jet",
                     clim=clim,
-                    interpolate_before_map=False,  # cell data: flat per elem
-                    nan_color="yellow",            # real NaN within the field
+                    interpolate_before_map=False,
+                    nan_color="yellow",
                     nan_opacity=1.0,
                     show_edges=self.edges_check.isChecked(),
                     edge_color="black",
@@ -427,12 +461,11 @@ class ExodusViewer(QtWidgets.QMainWindow):
                 )
                 bar_shown = True
 
-        elif scalars is not None:
-            # Point (nodal) field: single-pass over the combined mesh.
-            clim = self._data.scalar_ranges.get(scalar_key)
+        elif field_value_name is not None and field_value_type == "node":
+            clim = _get_finite_range(self._data.node_field_values[field_value_name])
             self.plotter.add_mesh(
-                base,
-                scalars=scalars,
+                base_mesh,
+                scalars=field_value_name,
                 cmap="jet",
                 clim=clim,
                 interpolate_before_map=True,
@@ -455,53 +488,29 @@ class ExodusViewer(QtWidgets.QMainWindow):
             )
         else:
             self.plotter.add_mesh(
-                base,
+                base_mesh,
                 show_edges=self.edges_check.isChecked(),
                 show_scalar_bar=False,
             )
 
-        # ---- Highlight overlay ----
-        if has_highlight:
-            kind, name = self._highlight
-            if kind == "block":
-                geom = self._data.block_meshes.get(name)
-                if geom is not None:
-                    actor = self.plotter.add_mesh(
-                        geom,
-                        color="orange",
-                        opacity=1.0,
-                        show_edges=self.edges_check.isChecked(),
-                        edge_color="black",
-                    )
-                    mapper = actor.mapper
-                    mapper.SetResolveCoincidentTopologyToPolygonOffset()
-                    mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(
-                        -2.0, -2.0
-                    )
-            elif kind == "side":
-                geom = self._data.side_set_meshes.get(name)
-                if geom is not None:
-                    actor = self.plotter.add_mesh(
-                        geom,
-                        color="yellow",
-                        opacity=1.0,
-                        show_edges=True,
-                        edge_color="black",
-                        line_width=2,
-                    )
-                    mapper = actor.mapper
-                    mapper.SetResolveCoincidentTopologyToPolygonOffset()
-                    mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(
-                        -2.0, -2.0
-                    )
-            elif kind == "node":
-                geom = self._data.node_set_meshes.get(name)
-                if geom is not None:
-                    self.plotter.add_mesh(
-                        geom,
-                        color="red",
-                        render_points_as_spheres=True,
-                        point_size=12,
-                    )
-
         self.plotter.add_axes()
+
+
+def _get_finite_range(arr) -> tuple[float, float]:
+    """
+    Min/max of an array ignoring NaN/inf.
+    Handles multi-component arrays by taking the magnitude range.
+    Returns (0, 1) if empty/all-NaN.
+    """
+    arr = np.asarray(arr, dtype=float)
+    if arr.ndim > 1:
+        # Multi-component (e.g. displacement vectors): use magnitude
+        arr = np.linalg.norm(arr, axis=1)
+    finite = arr[np.isfinite(arr)]
+    if finite.size == 0:
+        return 0.0, 1.0
+    lower_bound = float(finite.min())
+    upper_bound = float(finite.max())
+    if np.isclose(lower_bound, upper_bound):
+        upper_bound = lower_bound * 1.1   # avoid zero-width range
+    return lower_bound, upper_bound
