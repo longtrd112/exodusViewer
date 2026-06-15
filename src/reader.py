@@ -16,6 +16,7 @@ class ExodusData:
     side_set_names: list[str] = field(default_factory=list)
     node_set_names: list[str] = field(default_factory=list)
     # name -> extracted geometry, for highlighting
+    block_meshes: dict[str, pv.DataSet] = field(default_factory=dict)
     side_set_meshes: dict[str, pv.DataSet] = field(default_factory=dict)
     node_set_meshes: dict[str, pv.DataSet] = field(default_factory=dict)
     point_arrays: list[str] = field(default_factory=list)
@@ -133,9 +134,11 @@ def read_exodus(path: str | Path) -> ExodusData:
     ]
 
     # Build name -> geometry maps for highlighting
+    block_meshes: dict[str, pv.DataSet] = {}
     side_set_meshes: dict[str, pv.DataSet] = {}
     node_set_meshes: dict[str, pv.DataSet] = {}
     if isinstance(mesh, pv.MultiBlock):
+        block_meshes = _collect_named_blocks(mesh, "Element Blocks")
         side_set_meshes = _collect_named_blocks(mesh, "Side Sets")
         node_set_meshes = _collect_named_blocks(mesh, "Node Sets")
 
@@ -147,6 +150,7 @@ def read_exodus(path: str | Path) -> ExodusData:
         block_names=block_names,
         side_set_names=side_set_names,
         node_set_names=node_set_names,
+        block_meshes=block_meshes,
         side_set_meshes=side_set_meshes,
         node_set_meshes=node_set_meshes,
         point_arrays=list(combined.point_data.keys()),

@@ -130,11 +130,12 @@ class ExodusViewer(QtWidgets.QMainWindow):
 
         role = QtCore.Qt.ItemDataRole.UserRole
 
-        # Element blocks
+        # Element blocks (clickable -> highlight)
         blocks_item = QtWidgets.QTreeWidgetItem(self.info_tree, ["Blocks", ""])
         for name in d.block_names:
             child = QtWidgets.QTreeWidgetItem(blocks_item, [name])
             child.setToolTip(0, name)
+            child.setData(0, role, ("block", name))
         blocks_item.setExpanded(True)
 
         # Side sets (clickable -> highlight)
@@ -221,7 +222,24 @@ class ExodusViewer(QtWidgets.QMainWindow):
         # Highlight overlay
         if has_highlight:
             kind, name = self._highlight
-            if kind == "side":
+            if kind == "block":
+                geom = self._data.block_meshes.get(name)
+                if geom is not None:
+                    actor = self.plotter.add_mesh(
+                        geom,
+                        color="orange",
+                        opacity=1.0,
+                        show_edges=self.edges_check.isChecked(),
+                        edge_color="black",
+                    )
+                    # Shell blocks are coplanar with the base surface, so they
+                    # z-fight just like sidesets. Pull forward in depth.
+                    mapper = actor.mapper
+                    mapper.SetResolveCoincidentTopologyToPolygonOffset()
+                    mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(
+                        -2.0, -2.0
+                    )
+            elif kind == "side":
                 geom = self._data.side_set_meshes.get(name)
                 if geom is not None:
                     actor = self.plotter.add_mesh(
@@ -234,8 +252,6 @@ class ExodusViewer(QtWidgets.QMainWindow):
                     )
                     # Pull the highlight forward in the depth buffer so it
                     # consistently wins against the coplanar element faces.
-                    # Without this, curved sidesets z-fight and render as a
-                    # ragged, patchy mix of overlay and base mesh.
                     mapper = actor.mapper
                     mapper.SetResolveCoincidentTopologyToPolygonOffset()
                     mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(
