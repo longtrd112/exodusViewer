@@ -250,31 +250,45 @@ class ExodusViewer(QtWidgets.QMainWindow):
         ]
         for k, val in rows:
             item = QtWidgets.QTreeWidgetItem(self.info_tree, [k, val])
-            item.setToolTip(1, val)        # full value on hover if elided
+            item.setToolTip(1, val)
 
         role = QtCore.Qt.ItemDataRole.UserRole
 
-        # Element blocks (clickable -> highlight)
+        # Element blocks (clickable -> highlight), with elem/node counts
         blocks_item = QtWidgets.QTreeWidgetItem(self.info_tree, ["Blocks", ""])
         for name in d.block_names:
-            child = QtWidgets.QTreeWidgetItem(blocks_item, [name])
+            geom = d.block_meshes.get(name)
+            n_elem = geom.n_cells if geom is not None else 0
+            n_node = geom.n_points if geom is not None else 0
+            count = f"{n_elem:,} elem, {n_node:,} node"
+            child = QtWidgets.QTreeWidgetItem(blocks_item, [name, count])
             child.setToolTip(0, name)
+            child.setToolTip(1, count)
             child.setData(0, role, ("block", name))
         blocks_item.setExpanded(True)
 
-        # Side sets (clickable -> highlight)
+        # Side sets (clickable -> highlight), with face counts
         side_item = QtWidgets.QTreeWidgetItem(self.info_tree, ["Side sets", ""])
         for name in d.side_set_names:
-            child = QtWidgets.QTreeWidgetItem(side_item, [name])
+            geom = d.side_set_meshes.get(name)
+            n_face = geom.n_cells if geom is not None else 0
+            n_node = geom.n_points if geom is not None else 0
+            count = f"{n_face:,} face, {n_node:,} node"
+            child = QtWidgets.QTreeWidgetItem(side_item, [name, count])
             child.setToolTip(0, name)
+            child.setToolTip(1, count)
             child.setData(0, role, ("side", name))
         side_item.setExpanded(True)
 
-        # Node sets (clickable -> highlight)
+        # Node sets (clickable -> highlight), with node counts
         node_item = QtWidgets.QTreeWidgetItem(self.info_tree, ["Node sets", ""])
         for name in d.node_set_names:
-            child = QtWidgets.QTreeWidgetItem(node_item, [name])
+            geom = d.node_set_meshes.get(name)
+            n_node = geom.n_points if geom is not None else 0
+            count = f"{n_node:,} node"
+            child = QtWidgets.QTreeWidgetItem(node_item, [name, count])
             child.setToolTip(0, name)
+            child.setToolTip(1, count)
             child.setData(0, role, ("node", name))
         node_item.setExpanded(True)
 
