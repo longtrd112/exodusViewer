@@ -15,12 +15,52 @@ class ExodusData:
     block_names: list[str] = field(default_factory=list)
     side_set_names: list[str] = field(default_factory=list)
     node_set_names: list[str] = field(default_factory=list)
+    # name -> extracted geometry, for highlighting
+    side_set_meshes: dict[str, pv.DataSet] = field(default_factory=dict)
+    node_set_meshes: dict[str, pv.DataSet] = field(default_factory=dict)
     point_arrays: list[str] = field(default_factory=list)
     cell_arrays: list[str] = field(default_factory=list)
     n_time_steps: int = 0
     time_values: list[float] = field(default_factory=list)
     n_points: int = 0
     n_cells: int = 0
+def _collect_named_blocks(
+    parent: pv.MultiBlock, group_name: str
+) -> dict[str, pv.DataSet]:
+    """Find the named group inside the top-level MultiBlock and return a
+    {block_name: mesh} mapping for its children.
+
+    VTK's Exodus output nests groups like 'Element Blocks', 'Side Sets',
+    and 'Node Sets' as child MultiBlocks, each containing the individual
+    named sets. Matching is case/space-insensitive to tolerate VTK's
+    naming ('Side Sets' vs 'SideSets').
+    """
+    def _norm(s: str) -> str:
+        return (s or "").replace(" ", "").lower()
+
+    target = _norm(group_name)
+    result: dict[str, pv.DataSet] = {}
+
+    for i in range(parent.n_blocks):
+        name = parent.get_block_name(i)
+        if name is None or _norm(name) != target:
+            continue
+        group = parent[i]
+        if not isinstance(group, pv.MultiBlock):
+            continue
+        for j in range(group.n_blocks):
+            child_name = group.get_block_name(j)
+            child = group[j]
+            if child_name is None or child is None:
+                continue
+            # Skip empty sets (no points/cells)
+            if getattr(child, "n_points", 0) == 0:
+                continue
+            result[child_name] = child
+        break
+
+    return result
+
 
 def read_exodus(path: str | Path) -> ExodusData:
     """Read an Exodus II file and return structured mesh data.
@@ -91,6 +131,13 @@ def read_exodus(path: str | Path) -> ExodusData:
         reader.GetNodeSetArrayName(i) for i in range(n_node_sets)
     ]
 
+    # Build name -> geometry maps for highlighting
+    side_set_meshes: dict[str, pv.DataSet] = {}
+    node_set_meshes: dict[str, pv.DataSet] = {}
+    if isinstance(mesh, pv.MultiBlock):
+        side_set_meshes = _collect_named_blocks(mesh, "Side Sets")
+        node_set_meshes = _collect_named_blocks(mesh, "Node Sets")
+
     # Combine to inspect arrays / counts
     combined = mesh.combine() if isinstance(mesh, pv.MultiBlock) else mesh
 
@@ -99,6 +146,8 @@ def read_exodus(path: str | Path) -> ExodusData:
         block_names=block_names,
         side_set_names=side_set_names,
         node_set_names=node_set_names,
+        side_set_meshes=side_set_meshes,
+        node_set_meshes=node_set_meshes,
         point_arrays=list(combined.point_data.keys()),
         cell_arrays=list(combined.cell_data.keys()),
         n_time_steps=n_times,

@@ -18,6 +18,8 @@ class ExodusViewer(QtWidgets.QMainWindow):
         self.resize(1200, 800)
 
         self._data: ExodusData | None = None
+        # Current highlight: ("side", name) | ("node", name) | None
+        self._highlight: tuple[str, str] | None = None
 
         # Central layout: 3D view + side info panel, user-resizable
         central = QtWidgets.QWidget()
@@ -33,9 +35,7 @@ class ExodusViewer(QtWidgets.QMainWindow):
         self.info_panel = self._build_info_panel()
         splitter.addWidget(self.info_panel)
 
-        # Initial sizes (pixels): 3D view wide, panel ~320px
         splitter.setSizes([900, 320])
-        # 3D view absorbs window resizing; panel keeps its width
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 0)
         self.info_panel.setMinimumWidth(220)
@@ -52,13 +52,13 @@ class ExodusViewer(QtWidgets.QMainWindow):
         v.addWidget(QtWidgets.QLabel("<b>Mesh Info</b>"))
         self.info_tree = QtWidgets.QTreeWidget()
         self.info_tree.setHeaderLabels(["Property", "Value"])
-        # Let the Property column grow to fit content (e.g. long block names)
         header = self.info_tree.header()
         header.setSectionResizeMode(
             0, QtWidgets.QHeaderView.ResizeMode.ResizeToContents
         )
         header.setStretchLastSection(True)
         self.info_tree.setTextElideMode(QtCore.Qt.TextElideMode.ElideNone)
+        self.info_tree.itemClicked.connect(self._on_tree_item_clicked)
         v.addWidget(self.info_tree)
 
         v.addWidget(QtWidgets.QLabel("<b>Color by</b>"))
@@ -113,17 +113,22 @@ class ExodusViewer(QtWidgets.QMainWindow):
     def _populate_info(self, path: Path) -> None:
         d = self._data
         self.info_tree.clear()
+        # Reset any highlight from a previously loaded file
+        self._highlight = None
+
         rows = [
             ("File", path.name),
             ("Points", f"{d.n_points:,}"),
             ("Cells", f"{d.n_cells:,}"),
             ("Element blocks", str(len(d.block_names))),
-            ("Sidesets", str(len(d.side_set_names))),
-            ("Nodesets", str(len(d.node_set_names))),
-            ("Timesteps", str(d.n_time_steps)),
+            ("Side sets", str(len(d.side_set_names))),
+            ("Node sets", str(len(d.node_set_names))),
+            ("Time steps", str(d.n_time_steps)),
         ]
         for k, v in rows:
             QtWidgets.QTreeWidgetItem(self.info_tree, [k, v])
+
+        role = QtCore.Qt.ItemDataRole.UserRole
 
         # Element blocks
         blocks_item = QtWidgets.QTreeWidgetItem(self.info_tree, ["Blocks", ""])
@@ -132,21 +137,22 @@ class ExodusViewer(QtWidgets.QMainWindow):
             child.setToolTip(0, name)
         blocks_item.setExpanded(True)
 
-        # Sidesets
-        side_item = QtWidgets.QTreeWidgetItem(self.info_tree, ["Sidesets", ""])
+        # Side sets (clickable -> highlight)
+        side_item = QtWidgets.QTreeWidgetItem(self.info_tree, ["Side sets", ""])
         for name in d.side_set_names:
             child = QtWidgets.QTreeWidgetItem(side_item, [name])
             child.setToolTip(0, name)
+            child.setData(0, role, ("side", name))
         side_item.setExpanded(True)
 
-        # Nodesets
-        node_item = QtWidgets.QTreeWidgetItem(self.info_tree, ["Nodesets", ""])
+        # Node sets (clickable -> highlight)
+        node_item = QtWidgets.QTreeWidgetItem(self.info_tree, ["Node sets", ""])
         for name in d.node_set_names:
             child = QtWidgets.QTreeWidgetItem(node_item, [name])
             child.setToolTip(0, name)
+            child.setData(0, role, ("node", name))
         node_item.setExpanded(True)
 
-        # Tooltip on the file row in case the name is long
         file_item = self.info_tree.topLevelItem(0)
         if file_item is not None:
             file_item.setToolTip(1, path.name)
@@ -162,6 +168,21 @@ class ExodusViewer(QtWidgets.QMainWindow):
             self.array_combo.addItem(f"point: {a}")
         self.array_combo.blockSignals(False)
 
+    def _on_tree_item_clicked(
+        self, item: QtWidgets.QTreeWidgetItem, _column: int
+    ) -> None:
+        role = QtCore.Qt.ItemDataRole.UserRole
+        payload = item.data(0, role)
+        if payload is None:
+            # Clicked a non-set row (e.g. a group header or stat); ignore.
+            return
+        # payload is ("side"|"node", name)
+        if self._highlight == payload:
+            self._highlight = None      # toggle off if re-clicked
+        else:
+            self._highlight = payload
+        self._redraw()
+
     def _on_array_changed(self, _text: str) -> None:
         self._redraw()
 
@@ -175,6 +196,7 @@ class ExodusViewer(QtWidgets.QMainWindow):
         if sel and ":" in sel:
             scalars = sel.split(":", 1)[1].strip()
 
+        # Base mesh
         self.plotter.add_mesh(
             self._data.mesh,
             scalars=scalars,
@@ -182,4 +204,30 @@ class ExodusViewer(QtWidgets.QMainWindow):
             cmap="viridis",
             show_scalar_bar=scalars is not None,
         )
+
+        # Highlight overlay
+        if self._highlight is not None:
+            kind, name = self._highlight
+            if kind == "side":
+                geom = self._data.side_set_meshes.get(name)
+                if geom is not None:
+                    self.plotter.add_mesh(
+                        geom,
+                        color="yellow",
+                        opacity=1.0,
+                        show_edges=True,
+                        line_width=2,
+                        # render faces slightly in front to avoid z-fighting
+                        # with the underlying element faces
+                    )
+            elif kind == "node":
+                geom = self._data.node_set_meshes.get(name)
+                if geom is not None:
+                    self.plotter.add_mesh(
+                        geom,
+                        color="red",
+                        render_points_as_spheres=True,
+                        point_size=12,
+                    )
+
         self.plotter.add_axes()
