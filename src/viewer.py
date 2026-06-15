@@ -7,7 +7,7 @@ from pyvistaqt import QtInteractor
 from PySide6 import QtWidgets, QtCore
 from PySide6.QtGui import QAction
 
-from .reader import ExodusData, ExodusReader, read_exodus
+from .reader import ExodusData, ExodusReader
 
 
 class ExodusViewer(QtWidgets.QMainWindow):
