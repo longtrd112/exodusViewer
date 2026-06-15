@@ -164,7 +164,9 @@ class ExodusReader:
 
         block_to_elem_field_values = {}
         for block_name, block_mesh in block_meshes.items():
-            block_to_elem_field_values[block_name] = {k: v for k, v in block_mesh.cell_data.items()}
+            block_to_elem_field_values[block_name] = {
+                k: v for k, v in block_mesh.cell_data.items()
+            }
 
         return ExodusData(
             mesh=mesh,
@@ -175,7 +177,9 @@ class ExodusReader:
             block_meshes=block_meshes,
             sideset_meshes=sideset_meshes,
             nodeset_meshes=nodeset_meshes,
-            node_field_values={k: v for k, v in combined_mesh.point_data.items()},
+            node_field_values={
+                k: v for k, v in combined_mesh.point_data.items()
+            },
             block_to_elem_field_values=block_to_elem_field_values,
             n_time_steps=self.n_timesteps,
             time_values=self.time_values,

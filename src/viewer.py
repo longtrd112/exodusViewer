@@ -415,7 +415,9 @@ class ExodusViewer(QtWidgets.QMainWindow):
             for block_name in self._data.block_names:
                 if field_value_name in self._data.block_to_elem_field_values[block_name]:
                     block_with_field.append(block_name)
-                    elem_field_values.append(self._data.block_to_elem_field_values[block_name][field_value_name])
+                    elem_field_values.append(
+                        self._data.block_to_elem_field_values[block_name][field_value_name]
+                    )
                 else:
                     block_without_field.append(block_name)
             # Dim the blocks without the field first.
@@ -462,7 +464,9 @@ class ExodusViewer(QtWidgets.QMainWindow):
                 bar_shown = True
 
         elif field_value_name is not None and field_value_type == "node":
-            clim = _get_finite_range(self._data.node_field_values[field_value_name])
+            clim = _get_finite_range(
+                self._data.node_field_values[field_value_name]
+            )
             self.plotter.add_mesh(
                 base_mesh,
                 scalars=field_value_name,
