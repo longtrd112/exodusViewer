@@ -68,6 +68,7 @@ class ExodusData:
     n_points: int = 0
     n_cells: int = 0
 
+
 class ExodusReader:
     """Owns a live vtkExodusIIReader so timesteps can be loaded on demand.
 
@@ -240,6 +241,7 @@ class ExodusReader:
             n_cells=combined.n_cells,
         )
 
+
 def _get_finite_range(arr) -> tuple[float, float]:
     """
     Min/max of an array ignoring NaN/inf.
@@ -258,6 +260,7 @@ def _get_finite_range(arr) -> tuple[float, float]:
     if np.isclose(lower_bound, upper_bound):
         upper_bound = lower_bound + 1.0   # avoid zero-width range
     return (lower_bound, upper_bound)
+
 
 def _combine_nonempty(mesh: pv.MultiBlock) -> pv.DataSet:
     """Merge all non-empty leaf datasets of a (possibly nested) MultiBlock
@@ -292,6 +295,7 @@ def _combine_nonempty(mesh: pv.MultiBlock) -> pv.DataSet:
     for block in rest:
         merged = merged.merge(block, merge_points=False)
     return merged
+
 
 def read_exodus(path: str | Path) -> ExodusData:
     """Convenience: open a file and return its first timestep."""

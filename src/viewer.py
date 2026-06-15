@@ -152,7 +152,7 @@ class ExodusViewer(QtWidgets.QMainWindow):
 
         self._redraw()
         self.plotter.reset_camera()
-    
+
     def _fit_info_panel_width(self) -> None:
         """Size the info panel so both tree columns are fully visible,
         capped so an unusually long value can't dominate the window.
@@ -268,7 +268,8 @@ class ExodusViewer(QtWidgets.QMainWindow):
         blocks_item.setExpanded(True)
 
         # Side sets (clickable -> highlight), with face counts
-        side_item = QtWidgets.QTreeWidgetItem(self.info_tree, ["Side sets", ""])
+        side_item = QtWidgets.QTreeWidgetItem(
+            self.info_tree, ["Side sets", ""])
         for name in d.side_set_names:
             geom = d.side_set_meshes.get(name)
             n_face = geom.n_cells if geom is not None else 0
@@ -281,7 +282,8 @@ class ExodusViewer(QtWidgets.QMainWindow):
         side_item.setExpanded(True)
 
         # Node sets (clickable -> highlight), with node counts
-        node_item = QtWidgets.QTreeWidgetItem(self.info_tree, ["Node sets", ""])
+        node_item = QtWidgets.QTreeWidgetItem(
+            self.info_tree, ["Node sets", ""])
         for name in d.node_set_names:
             geom = d.node_set_meshes.get(name)
             n_node = geom.n_points if geom is not None else 0
