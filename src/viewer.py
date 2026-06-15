@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pyvista as pv
 from pyvistaqt import QtInteractor
 from PySide6 import QtWidgets, QtCore
 from PySide6.QtGui import QAction
@@ -21,24 +20,25 @@ class ExodusViewer(QtWidgets.QMainWindow):
         self._timestep: int = 0
         # Current highlight: ("block"|"side"|"node", name) | None
         self._highlight: tuple[str, str] | None = None
+        self._pending_fit: bool = False
 
         # Central layout: 3D view + side info panel, user-resizable
         central = QtWidgets.QWidget()
         self.setCentralWidget(central)
         layout = QtWidgets.QHBoxLayout(central)
 
-        splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
-        layout.addWidget(splitter)
+        self.splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
+        layout.addWidget(self.splitter)
 
-        self.plotter = QtInteractor(splitter)
-        splitter.addWidget(self.plotter.interactor)
+        self.plotter = QtInteractor(self.splitter)
+        self.splitter.addWidget(self.plotter.interactor)
 
         self.info_panel = self._build_info_panel()
-        splitter.addWidget(self.info_panel)
+        self.splitter.addWidget(self.info_panel)
 
-        splitter.setSizes([900, 320])
-        splitter.setStretchFactor(0, 1)
-        splitter.setStretchFactor(1, 0)
+        self.splitter.setSizes([900, 320])
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 0)
         self.info_panel.setMinimumWidth(220)
 
         self._build_menu()
@@ -54,11 +54,21 @@ class ExodusViewer(QtWidgets.QMainWindow):
         self.info_tree = QtWidgets.QTreeWidget()
         self.info_tree.setHeaderLabels(["Property", "Value"])
         header = self.info_tree.header()
+        # Both columns size to their content...
         header.setSectionResizeMode(
             0, QtWidgets.QHeaderView.ResizeMode.ResizeToContents
         )
-        header.setStretchLastSection(True)
-        self.info_tree.setTextElideMode(QtCore.Qt.TextElideMode.ElideNone)
+        header.setSectionResizeMode(
+            1, QtWidgets.QHeaderView.ResizeMode.ResizeToContents
+        )
+        header.setStretchLastSection(False)
+        # ...and if the total exceeds the panel, scroll horizontally rather
+        # than truncating silently.
+        self.info_tree.setHorizontalScrollBarPolicy(
+            QtCore.Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        # Elide very long values in-cell; full text remains in the tooltip.
+        self.info_tree.setTextElideMode(QtCore.Qt.TextElideMode.ElideRight)
         self.info_tree.itemClicked.connect(self._on_tree_item_clicked)
         v.addWidget(self.info_tree)
 
@@ -136,8 +146,66 @@ class ExodusViewer(QtWidgets.QMainWindow):
 
         self._populate_info(Path(path))
         self._populate_arrays()
+
+        self._pending_fit = True
+        QtCore.QTimer.singleShot(0, self._maybe_fit)
+
         self._redraw()
         self.plotter.reset_camera()
+    
+    def _fit_info_panel_width(self) -> None:
+        """Size the info panel so both tree columns are fully visible,
+        capped so an unusually long value can't dominate the window.
+
+        Uses sizeHintForColumn (content-based) rather than columnWidth,
+        which can read zero under ResizeToContents before full layout.
+        """
+        tree = self.info_tree
+
+        # Content width of each column, independent of header resize mode.
+        col0 = tree.sizeHintForColumn(0)
+        col1 = tree.sizeHintForColumn(1)
+        # indentation for the nested (block/set) child rows
+        col0 += tree.indentation()
+
+        total = col0 + col1
+        total += tree.frameWidth() * 2
+        total += tree.verticalScrollBar().sizeHint().width()
+        panel_width = total + 24
+
+        lo = self.info_panel.minimumWidth()
+        hi = max(lo, int(self.width() * 0.4))
+        panel_width = max(lo, min(panel_width, hi))
+
+        view_width = max(200, self.width() - panel_width)
+        self.splitter.setSizes([view_width, panel_width])
+
+    def _maybe_fit(self, _attempt: int = 0) -> None:
+        """Fit the panel once the window width has stabilized.
+
+        On startup with a file argument, the window passes through several
+        widths (pre-show 692 -> maximized 1536). Early ones are too small and
+        throttle the panel via the width cap, so we poll until the width
+        stops changing, then fit against the final width.
+        """
+        if not self._pending_fit:
+            return
+
+        if _attempt == 0:
+            self._last_fit_width = None
+
+        current = self.width()
+        last = getattr(self, "_last_fit_width", None)
+
+        if current != last and _attempt < 10:
+            self._last_fit_width = current
+            QtCore.QTimer.singleShot(
+                50, lambda: self._maybe_fit(_attempt + 1)
+            )
+            return
+
+        self._pending_fit = False
+        self._fit_info_panel_width()
 
     def _on_timestep_changed(self, value: int) -> None:
         if self._reader is None:
@@ -169,7 +237,6 @@ class ExodusViewer(QtWidgets.QMainWindow):
     def _populate_info(self, path: Path) -> None:
         d = self._data
         self.info_tree.clear()
-        # Reset any highlight from a previously loaded file
         self._highlight = None
 
         rows = [
@@ -181,8 +248,9 @@ class ExodusViewer(QtWidgets.QMainWindow):
             ("Node sets", str(len(d.node_set_names))),
             ("Time steps", str(d.n_time_steps)),
         ]
-        for k, v in rows:
-            QtWidgets.QTreeWidgetItem(self.info_tree, [k, v])
+        for k, val in rows:
+            item = QtWidgets.QTreeWidgetItem(self.info_tree, [k, val])
+            item.setToolTip(1, val)        # full value on hover if elided
 
         role = QtCore.Qt.ItemDataRole.UserRole
 
@@ -209,10 +277,6 @@ class ExodusViewer(QtWidgets.QMainWindow):
             child.setToolTip(0, name)
             child.setData(0, role, ("node", name))
         node_item.setExpanded(True)
-
-        file_item = self.info_tree.topLevelItem(0)
-        if file_item is not None:
-            file_item.setToolTip(1, path.name)
 
     def _populate_arrays(self) -> None:
         d = self._data
