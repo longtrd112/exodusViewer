@@ -186,9 +186,10 @@ class ExodusReader:
             side_set_meshes = _collect_named_blocks(mesh, "Side Sets")
             node_set_meshes = _collect_named_blocks(mesh, "Node Sets")
 
-        combined = (
-            mesh.combine() if isinstance(mesh, pv.MultiBlock) else mesh
-        )
+        if isinstance(mesh, pv.MultiBlock):
+            combined = _combine_nonempty(mesh)
+        else:
+            combined = mesh
 
         scalar_ranges: dict[str, tuple[float, float]] = {}
         for key in combined.point_data.keys():
@@ -234,6 +235,40 @@ def _get_finite_range(arr) -> tuple[float, float]:
     if np.isclose(lower_bound, upper_bound):
         upper_bound = lower_bound + 1.0   # avoid zero-width range
     return (lower_bound, upper_bound)
+
+def _combine_nonempty(mesh: pv.MultiBlock) -> pv.DataSet:
+    """Merge all non-empty leaf datasets of a (possibly nested) MultiBlock
+    into a single UnstructuredGrid.
+
+    VTK's Exodus output includes empty group/leaf blocks (e.g. disabled
+    set groups). Passing those to combine()/vtkAppendFilter triggers
+    'Input port 0 ... has 0 connections' errors, so we filter them out
+    first and merge only blocks that actually contain geometry.
+    """
+    leaves: list[pv.DataSet] = []
+
+    def _walk(node) -> None:
+        if node is None:
+            return
+        if isinstance(node, pv.MultiBlock):
+            for i in range(node.n_blocks):
+                _walk(node[i])
+        else:
+            if getattr(node, "n_points", 0) > 0:
+                leaves.append(node)
+
+    _walk(mesh)
+
+    if not leaves:
+        # Nothing to merge; return an empty grid so callers don't crash.
+        return pv.UnstructuredGrid()
+
+    first, *rest = leaves
+    merged = first.cast_to_unstructured_grid() \
+        if hasattr(first, "cast_to_unstructured_grid") else first.copy()
+    for block in rest:
+        merged = merged.merge(block, merge_points=False)
+    return merged
 
 def read_exodus(path: str | Path) -> ExodusData:
     """Convenience: open a file and return its first timestep."""
