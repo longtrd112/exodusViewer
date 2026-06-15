@@ -196,29 +196,50 @@ class ExodusViewer(QtWidgets.QMainWindow):
         if sel and ":" in sel:
             scalars = sel.split(":", 1)[1].strip()
 
-        # Base mesh
-        self.plotter.add_mesh(
-            self._data.mesh,
-            scalars=scalars,
-            show_edges=self.edges_check.isChecked(),
-            cmap="viridis",
-            show_scalar_bar=scalars is not None,
-        )
+        has_highlight = self._highlight is not None
+
+        # Base mesh. When something is highlighted, dim the base to grey so
+        # the selection reads clearly and doesn't fight the overlay for pixels.
+        if has_highlight:
+            self.plotter.add_mesh(
+                self._data.mesh,
+                color="lightgrey",
+                opacity=0.35,
+                show_edges=self.edges_check.isChecked(),
+                edge_color="grey",
+                show_scalar_bar=False,
+            )
+        else:
+            self.plotter.add_mesh(
+                self._data.mesh,
+                scalars=scalars,
+                show_edges=self.edges_check.isChecked(),
+                cmap="viridis",
+                show_scalar_bar=scalars is not None,
+            )
 
         # Highlight overlay
-        if self._highlight is not None:
+        if has_highlight:
             kind, name = self._highlight
             if kind == "side":
                 geom = self._data.side_set_meshes.get(name)
                 if geom is not None:
-                    self.plotter.add_mesh(
+                    actor = self.plotter.add_mesh(
                         geom,
                         color="yellow",
                         opacity=1.0,
                         show_edges=True,
+                        edge_color="black",
                         line_width=2,
-                        # render faces slightly in front to avoid z-fighting
-                        # with the underlying element faces
+                    )
+                    # Pull the highlight forward in the depth buffer so it
+                    # consistently wins against the coplanar element faces.
+                    # Without this, curved sidesets z-fight and render as a
+                    # ragged, patchy mix of overlay and base mesh.
+                    mapper = actor.mapper
+                    mapper.SetResolveCoincidentTopologyToPolygonOffset()
+                    mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(
+                        -2.0, -2.0
                     )
             elif kind == "node":
                 geom = self._data.node_set_meshes.get(name)
