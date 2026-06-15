@@ -61,6 +61,7 @@ class ExodusData:
     node_set_meshes: dict[str, pv.DataSet] = field(default_factory=dict)
     point_arrays: list[str] = field(default_factory=list)
     cell_arrays: list[str] = field(default_factory=list)
+    block_cell_fields: dict[str, set[str]] = field(default_factory=dict)
     scalar_ranges: dict[str, tuple[float, float]] = field(default_factory=dict)
     n_time_steps: int = 0
     time_values: list[float] = field(default_factory=list)
@@ -186,19 +187,40 @@ class ExodusReader:
             side_set_meshes = _collect_named_blocks(mesh, "Side Sets")
             node_set_meshes = _collect_named_blocks(mesh, "Node Sets")
 
+        # Record which cell fields each block actually carries.
+        block_cell_fields: dict[str, set[str]] = {}
+        for name, geom in block_meshes.items():
+            block_cell_fields[name] = set(geom.cell_data.keys())
+
         if isinstance(mesh, pv.MultiBlock):
             combined = _combine_nonempty(mesh)
         else:
             combined = mesh
 
         scalar_ranges: dict[str, tuple[float, float]] = {}
+
+        # Point fields: range over the whole combined mesh.
         for key in combined.point_data.keys():
             arr = np.asarray(combined.point_data[key])
             scalar_ranges[f"point:{key}"] = _get_finite_range(arr)
-        for key in combined.cell_data.keys():
-            arr = np.asarray(combined.cell_data[key])
-            scalar_ranges[f"cell:{key}"] = _get_finite_range(arr)
 
+        # Build the cell-field list from the union of all blocks' cell data,
+        # because the merged 'combined' mesh can drop cell arrays.
+        cell_field_union: set[str] = set()
+        for geom in block_meshes.values():
+            cell_field_union.update(geom.cell_data.keys())
+
+        # Cell fields: range over only the blocks that carry the field.
+        for key in cell_field_union:
+            present_vals = []
+            for name, geom in block_meshes.items():
+                if key in geom.cell_data.keys():
+                    present_vals.append(np.asarray(geom.cell_data[key]))
+            if present_vals:
+                stacked = np.concatenate([v.ravel() for v in present_vals])
+                scalar_ranges[f"cell:{key}"] = _get_finite_range(stacked)
+
+        # --- end diagnostic ---
         return ExodusData(
             mesh=mesh,
             combined_mesh=combined,
@@ -208,8 +230,9 @@ class ExodusReader:
             block_meshes=block_meshes,
             side_set_meshes=side_set_meshes,
             node_set_meshes=node_set_meshes,
+            block_cell_fields=block_cell_fields,
             point_arrays=list(combined.point_data.keys()),
-            cell_arrays=list(combined.cell_data.keys()),
+            cell_arrays=sorted(cell_field_union),
             scalar_ranges=scalar_ranges,
             n_time_steps=self.n_time_steps,
             time_values=self.time_values,

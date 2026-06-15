@@ -347,14 +347,15 @@ class ExodusViewer(QtWidgets.QMainWindow):
         sel = self.array_combo.currentText()
         scalars = None
         scalar_key = None
+        field_kind = None      # "point" or "cell"
         if sel and ":" in sel:
+            field_kind = sel.split(":", 1)[0].strip()
             scalars = sel.split(":", 1)[1].strip()
-            kind = sel.split(":", 1)[0].strip()
-            scalar_key = f"{kind}:{scalars}"
+            scalar_key = f"{field_kind}:{scalars}"
 
         has_highlight = self._highlight is not None
 
-        # Base mesh
+        # ---- Base mesh ----
         if has_highlight:
             self.plotter.add_mesh(
                 base,
@@ -364,7 +365,68 @@ class ExodusViewer(QtWidgets.QMainWindow):
                 edge_color="grey",
                 show_scalar_bar=False,
             )
+
+        elif scalars is not None and field_kind == "cell":
+            # Two-pass element-field rendering: blocks carrying the field get
+            # jet coloring; blocks without it are dimmed grey. Presence is
+            # taken from recorded truth, not from NaN-vs-default guessing.
+            clim = self._data.scalar_ranges.get(scalar_key)
+            present = [
+                name
+                for name in self._data.block_names
+                if scalars in self._data.block_cell_fields.get(name, set())
+            ]
+            absent = [
+                name
+                for name in self._data.block_names
+                if name not in present
+            ]
+
+            # Dim the blocks without the field first.
+            for name in absent:
+                geom = self._data.block_meshes.get(name)
+                if geom is not None:
+                    self.plotter.add_mesh(
+                        geom,
+                        color="lightgrey",
+                        opacity=0.25,
+                        show_edges=self.edges_check.isChecked(),
+                        edge_color="grey",
+                        show_scalar_bar=False,
+                    )
+
+            # Color the blocks with the field. Show the scalar bar only once.
+            bar_shown = False
+            for name in present:
+                geom = self._data.block_meshes.get(name)
+                if geom is None:
+                    continue
+                self.plotter.add_mesh(
+                    geom,
+                    scalars=scalars,
+                    cmap="jet",
+                    clim=clim,
+                    interpolate_before_map=False,  # cell data: flat per elem
+                    nan_color="yellow",            # real NaN within the field
+                    nan_opacity=1.0,
+                    show_edges=self.edges_check.isChecked(),
+                    edge_color="black",
+                    show_scalar_bar=not bar_shown,
+                    scalar_bar_args={
+                        "title": "",
+                        "n_labels": 5,
+                        "fmt": "%.3g",
+                        "width": 0.6,
+                        "height": 0.08,
+                        "position_x": 0.2,
+                        "position_y": 0.10,
+                        "label_font_size": 12,
+                    } if not bar_shown else None,
+                )
+                bar_shown = True
+
         elif scalars is not None:
+            # Point (nodal) field: single-pass over the combined mesh.
             clim = self._data.scalar_ranges.get(scalar_key)
             self.plotter.add_mesh(
                 base,
@@ -374,6 +436,7 @@ class ExodusViewer(QtWidgets.QMainWindow):
                 interpolate_before_map=True,
                 smooth_shading=True,
                 nan_color="yellow",
+                nan_opacity=1.0,
                 show_edges=self.edges_check.isChecked(),
                 edge_color="black",
                 show_scalar_bar=True,
@@ -384,8 +447,7 @@ class ExodusViewer(QtWidgets.QMainWindow):
                     "width": 0.6,
                     "height": 0.08,
                     "position_x": 0.2,
-                    "position_y": 0.05,
-                    "title_font_size": 16,
+                    "position_y": 0.10,
                     "label_font_size": 12,
                 },
             )
@@ -396,7 +458,7 @@ class ExodusViewer(QtWidgets.QMainWindow):
                 show_scalar_bar=False,
             )
 
-        # Highlight overlay
+        # ---- Highlight overlay ----
         if has_highlight:
             kind, name = self._highlight
             if kind == "block":
