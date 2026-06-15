@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import numpy as np
 import pyvista as pv
 from vtkmodules.vtkIOExodus import vtkExodusIIReader
 
@@ -189,17 +190,13 @@ class ExodusReader:
             mesh.combine() if isinstance(mesh, pv.MultiBlock) else mesh
         )
 
-        # Compute finite (NaN-ignoring) min/max for each field, so the
-        # viewer can set an explicit color scale.
-        import numpy as np
-
         scalar_ranges: dict[str, tuple[float, float]] = {}
         for key in combined.point_data.keys():
             arr = np.asarray(combined.point_data[key])
-            scalar_ranges[f"point:{key}"] = _finite_range(arr)
+            scalar_ranges[f"point:{key}"] = _get_finite_range(arr)
         for key in combined.cell_data.keys():
             arr = np.asarray(combined.cell_data[key])
-            scalar_ranges[f"cell:{key}"] = _finite_range(arr)
+            scalar_ranges[f"cell:{key}"] = _get_finite_range(arr)
 
         return ExodusData(
             mesh=mesh,
@@ -219,24 +216,24 @@ class ExodusReader:
             n_cells=combined.n_cells,
         )
 
-def _finite_range(arr) -> tuple[float, float]:
-    """Min/max of an array ignoring NaN/inf. Handles multi-component
-    arrays by taking the magnitude range. Returns (0, 1) if empty/all-NaN.
+def _get_finite_range(arr) -> tuple[float, float]:
     """
-    import numpy as np
-
-    a = np.asarray(arr, dtype=float)
-    if a.ndim > 1:
+    Min/max of an array ignoring NaN/inf.
+    Handles multi-component arrays by taking the magnitude range.
+    Returns (0, 1) if empty/all-NaN.
+    """
+    arr = np.asarray(arr, dtype=float)
+    if arr.ndim > 1:
         # Multi-component (e.g. displacement vectors): use magnitude
-        a = np.linalg.norm(a, axis=1)
-    finite = a[np.isfinite(a)]
+        arr = np.linalg.norm(arr, axis=1)
+    finite = arr[np.isfinite(arr)]
     if finite.size == 0:
         return (0.0, 1.0)
-    lo = float(finite.min())
-    hi = float(finite.max())
-    if lo == hi:
-        hi = lo + 1.0   # avoid zero-width range
-    return (lo, hi)
+    lower_bound = float(finite.min())
+    upper_bound = float(finite.max())
+    if np.isclose(lower_bound, upper_bound):
+        upper_bound = lower_bound + 1.0   # avoid zero-width range
+    return (lower_bound, upper_bound)
 
 def read_exodus(path: str | Path) -> ExodusData:
     """Convenience: open a file and return its first timestep."""
