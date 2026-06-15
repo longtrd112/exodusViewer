@@ -28,7 +28,7 @@ class ExodusData:
     block_to_elem_field_values: dict[str, dict[str, np.ndarray]] = field(
         default_factory=dict
     )
-    n_time_steps: int = 0
+    n_timesteps: int = 0
     time_values: list[float] = field(default_factory=list)
     n_nodes: int = 0
     n_elems: int = 0
@@ -152,11 +152,6 @@ class ExodusReader:
             sideset_meshes = _collect_named_blocks(mesh, "Side Sets")
             nodeset_meshes = _collect_named_blocks(mesh, "Node Sets")
 
-        # Record which cell fields each block actually carries.
-        block_cell_fields: dict[str, set[str]] = {}
-        for name, geom in block_meshes.items():
-            block_cell_fields[name] = set(geom.cell_data.keys())
-
         if isinstance(mesh, pv.MultiBlock):
             combined_mesh = _combine_nonempty(mesh)
         else:
@@ -181,7 +176,7 @@ class ExodusReader:
                 k: v for k, v in combined_mesh.point_data.items()
             },
             block_to_elem_field_values=block_to_elem_field_values,
-            n_time_steps=self.n_timesteps,
+            n_timesteps=self.n_timesteps,
             time_values=self.time_values,
             n_nodes=combined_mesh.n_points,
             n_elems=combined_mesh.n_cells,

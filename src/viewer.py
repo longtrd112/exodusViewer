@@ -246,7 +246,7 @@ class ExodusViewer(QtWidgets.QMainWindow):
             ("Blocks", str(len(d.block_names))),
             ("Sidesets", str(len(d.sideset_names))),
             ("Nodesets", str(len(d.nodeset_names))),
-            ("Timesteps", str(d.n_time_steps)),
+            ("Timesteps", str(d.n_timesteps)),
         ]
         for k, val in rows:
             item = QtWidgets.QTreeWidgetItem(self.info_tree, [k, val])
@@ -413,7 +413,7 @@ class ExodusViewer(QtWidgets.QMainWindow):
             block_with_field, block_without_field = [], []
             elem_field_values = []
             for block_name in self._data.block_names:
-                if field_value_name in self._data.block_to_elem_field_values[block_name]:
+                if field_value_name in self._data.block_to_elem_field_values.get(block_name, {}):
                     block_with_field.append(block_name)
                     elem_field_values.append(
                         self._data.block_to_elem_field_values[block_name][field_value_name]
@@ -516,5 +516,5 @@ def _get_finite_range(arr) -> tuple[float, float]:
     lower_bound = float(finite.min())
     upper_bound = float(finite.max())
     if np.isclose(lower_bound, upper_bound):
-        upper_bound = lower_bound * 1.1   # avoid zero-width range
+        upper_bound = lower_bound + (abs(lower_bound) * 0.1 or 1.0)
     return lower_bound, upper_bound
