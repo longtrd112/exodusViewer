@@ -24,6 +24,7 @@ class ExodusData:
     time_values: list[float] = field(default_factory=list)
     n_points: int = 0
     n_cells: int = 0
+
 def _collect_named_blocks(
     parent: pv.MultiBlock, group_name: str
 ) -> dict[str, pv.DataSet]:
